@@ -622,8 +622,28 @@ export default function App() {
                     <div className="brand-mark about-brand-mark">M</div>
                     <h2 className="card-title">Mega Analytics</h2>
                     <p className="card-sub">
-                      Aplicação desenvolvida por <strong>Manassés Gonçalves</strong>, com foco em inteligência
-                      estatística e probabilística da Mega-Sena e Mega da Virada.
+                        Projeto desenvolvido por
+                        {' '}
+                        <a
+                          className="about-link"
+                          href="https://github.com/paulosantosdevv"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <strong>Paulo Santos</strong>
+                        </a>
+                        {' '}
+                        com a colaboração de
+                        {' '}
+                        <a
+                          className="about-link"
+                          href="https://github.com/ManassesGoncalves"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <strong>Manassés Gonçalves</strong>
+                        </a>
+                        .
                     </p>
                   </div>
 

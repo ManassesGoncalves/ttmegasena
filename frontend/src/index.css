@@ -538,6 +538,15 @@ tr:hover td {
   gap: 8px;
 }
 
+.about-link {
+  color: #6ee7b7;
+  text-decoration: none;
+}
+
+.about-link:hover {
+  text-decoration: underline;
+}
+
 .about-brand-mark {
   width: 48px;
   height: 48px;

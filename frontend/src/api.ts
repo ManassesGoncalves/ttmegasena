@@ -10,11 +10,8 @@ import type {
   OverviewData,
 } from './types';
 
-// Em produção, utiliza /megasena/api.
-// Localmente, utiliza /api, preservando o proxy do Vite.
-const API_BASE = import.meta.env.PROD
-  ? '/megasena/api'
-  : '/api';
+// Em produção e em desenvolvimento local, a API é exposta em /api.
+const API_BASE = '/api';
 
 const pendingRequests = new Map<string, Promise<unknown>>();
 const FRONTEND_CACHE_PREFIX = 'mega-analytics-api-cache:';
