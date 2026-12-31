@@ -16,26 +16,77 @@ const API_BASE = import.meta.env.PROD
   ? '/megasena/api'
   : '/api';
 
+const pendingRequests = new Map<string, Promise<unknown>>();
+const FRONTEND_CACHE_PREFIX = 'mega-analytics-api-cache:';
+
+export function readCachedApi<T>(url: string): T | null {
+  try {
+    const raw = localStorage.getItem(`${FRONTEND_CACHE_PREFIX}${url}`);
+    if (!raw) return null;
+    const entry = JSON.parse(raw) as { data: T };
+    return entry.data;
+  } catch {
+    return null;
+  }
+}
+
+export function readCachedApiUpdatedAt(url: string): string | null {
+  try {
+    const raw = localStorage.getItem(`${FRONTEND_CACHE_PREFIX}${url}`);
+    if (!raw) return null;
+    const entry = JSON.parse(raw) as { savedAt?: number };
+    return entry.savedAt ? new Date(entry.savedAt).toLocaleString('pt-BR') : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedApi(url: string, data: unknown) {
+  try {
+    localStorage.setItem(
+      `${FRONTEND_CACHE_PREFIX}${url}`,
+      JSON.stringify({ data, savedAt: Date.now() }),
+    );
+  } catch {
+    // O cache local é opcional.
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${url.replace(/^\/api/, '')}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...init,
-  });
+  const finalUrl = `${API_BASE}${url.replace(/^\/api/, '')}`;
+  const key = `${finalUrl}:${init?.method ?? 'GET'}`;
+  const existing = pendingRequests.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
 
-  if (!res.ok) {
-    let msg = `Erro HTTP ${res.status}`;
+  const execute = (async () => {
+    const res = await fetch(finalUrl, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init,
+      cache: 'no-store',
+    });
 
-    try {
-      const body = await res.json();
-      if (body.detail) msg = body.detail;
-    } catch {
-      /* ignore */
+    if (!res.ok) {
+      let msg = `Erro HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body.detail) msg = body.detail;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
     }
 
-    throw new Error(msg);
-  }
+    const data = await res.json() as T;
+    if ((init?.method ?? 'GET') === 'GET') writeCachedApi(url, data);
+    return data;
+  })();
 
-  return res.json() as Promise<T>;
+  pendingRequests.set(key, execute);
+  try {
+    return await execute;
+  } finally {
+    pendingRequests.delete(key);
+  }
 }
 
 export const api = {

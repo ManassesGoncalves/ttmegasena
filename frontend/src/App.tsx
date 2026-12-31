@@ -16,7 +16,7 @@ import {
   TrendingUp,
   Upload,
 } from 'lucide-react';
-import { api } from './api';
+import { api, readCachedApi, readCachedApiUpdatedAt } from './api';
 import { Ball } from './components/Ball';
 import { PlotChart } from './components/PlotChart';
 import type {
@@ -73,12 +73,20 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof BarChart3; vir
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>('overview');
-  const [overview, setOverview] = useState<OverviewData | null>(null);
-  const [stats, setStats] = useState<FullStatsData | null>(null);
+  const [overview, setOverview] = useState<OverviewData | null>(() => readCachedApi<OverviewData>('/api/overview'));
+  const [stats, setStats] = useState<FullStatsData | null>(() => readCachedApi<FullStatsData>('/api/stats/full'));
   const [cooc, setCooc] = useState<CooccurrenceData | null>(null);
   const [clusters, setClusters] = useState<ClustersData | null>(null);
   const [history, setHistory] = useState<HistoryResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => {
+    const cachedOverview = readCachedApi<OverviewData>('/api/overview');
+    const cachedStats = readCachedApi<FullStatsData>('/api/stats/full');
+    return !cachedOverview || !cachedStats;
+  });
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(() =>
+    readCachedApiUpdatedAt('/api/overview') ?? readCachedApiUpdatedAt('/api/stats/full'),
+  );
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -122,16 +130,22 @@ export default function App() {
   const [cmpLoading, setCmpLoading] = useState(false);
 
   async function loadAll() {
-    setLoading(true);
+    const hasCachedData = overview !== null && stats !== null;
+    setLoading(!hasCachedData);
+    setRefreshing(true);
     setError(null);
     try {
       const [ov, st] = await Promise.all([api.overview(), api.fullStats()]);
       setOverview(ov);
       setStats(st);
+      setLastUpdated(new Date().toLocaleString('pt-BR'));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Erro ao conectar à API.');
+      if (!hasCachedData) {
+        setError(e instanceof Error ? e.message : 'Erro ao conectar à API.');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }
 
@@ -392,7 +406,25 @@ export default function App() {
       </aside>
 
       <main className="main">
-        {loading && <div className="loader">Carregando base histórica e motor estatístico...</div>}
+        {loading && (
+          <div className="loading-skeleton" aria-label="Carregando dados">
+            <div className="skeleton skeleton-title" />
+            <div className="skeleton skeleton-subtitle" />
+            <div className="kpi-grid">
+              {[0, 1, 2, 3].map((item) => <div className="skeleton skeleton-card" key={item} />)}
+            </div>
+            <div className="skeleton skeleton-panel" />
+          </div>
+        )}
+        {refreshing && (
+          <div className="refresh-indicator" role="status">
+            <RefreshCw size={14} className="spin" />
+            Atualizando dados em segundo plano…
+          </div>
+        )}
+        {lastUpdated && !loading && (
+          <div className="last-updated">Última atualização desta sessão: {lastUpdated}</div>
+        )}
         {!loading && error && (
           <div className="banner error">
             <ShieldAlert size={18} />

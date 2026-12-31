@@ -6,12 +6,18 @@ import asyncio
 import csv
 import io
 import json
+import logging
+import os
+import sqlite3
+import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -34,6 +40,7 @@ from mega_analytics.database import (
     save_analysis_history,
     save_validation_log,
 )
+from mega_analytics.database import resolve_runtime_db_path
 from mega_analytics.generator import (
     GeneratorRequest,
     describe_combination,
@@ -56,35 +63,176 @@ class CompareRequest(BaseModel):
 
 
 class AnalyticsState:
-    """Cache em memória invalidado automaticamente após sincronização."""
+    """Estado analytics em memória com cache persistente e atualização SWR."""
 
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self.db_path = db_path
+        runtime_db = resolve_runtime_db_path(db_path)
+        self.cache_path = runtime_db.with_name(f"{runtime_db.stem}.analytics-cache.json")
+        self.cache_ttl_seconds = max(60, int(os.getenv("MEGA_ANALYTICS_CACHE_TTL", "900")))
         self.contests: list[dict[str, Any]] = []
         self.validation: dict[str, Any] = {}
         self.stats: dict[str, Any] = {}
         self.cooccurrence: dict[str, Any] = {}
         self.clusters: dict[str, Any] = {}
         self.sum_theoretical: dict[str, Any] = {}
+        self.cache_updated_at: str | None = None
+        self.cache_status = "not_loaded"
+        self._refresh_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+
+    @staticmethod
+    def _utc_now() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def _lean_contests(contests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        fields = (
+            "numero",
+            "data_apuracao",
+            "d1",
+            "d2",
+            "d3",
+            "d4",
+            "d5",
+            "d6",
+            "soma",
+            "pares",
+            "impares",
+            "ganhadores_sena",
+            "premio_sena",
+            "valor_arrecadado",
+            "acumulado",
+            "is_mega_da_virada",
+            "virada_year",
+        )
+        return [{field: contest.get(field) for field in fields} for contest in contests]
+
+    def _db_signature(self) -> dict[str, int]:
+        try:
+            runtime_db = resolve_runtime_db_path(self.db_path)
+            conn = sqlite3.connect(f"file:{runtime_db.resolve()}?mode=ro", uri=True)
+            try:
+                row = conn.execute("SELECT COUNT(*), COALESCE(MAX(numero), 0) FROM contests").fetchone()
+                return {"count": int(row[0]), "latest": int(row[1])}
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error):
+            return {"count": 0, "latest": 0}
+
+    def _cache_payload(self) -> dict[str, Any]:
+        return {
+            "version": 2,
+            "updated_at": self._utc_now(),
+            "db_signature": self._db_signature(),
+            "data": {
+                "contests": self.contests,
+                "validation": self.validation,
+                "stats": self.stats,
+                "cooccurrence": self.cooccurrence,
+                "clusters": self.clusters,
+                "sum_theoretical": self.sum_theoretical,
+            },
+        }
+
+    def load_persistent_cache(self) -> bool:
+        try:
+            if not self.cache_path.exists():
+                self.cache_status = "miss"
+                return False
+            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            if payload.get("version") != 2 or payload.get("db_signature") != self._db_signature():
+                self.cache_status = "stale"
+                return False
+            data = payload.get("data")
+            if not isinstance(data, dict) or not data.get("contests"):
+                self.cache_status = "corrupt"
+                return False
+            with self._state_lock:
+                self.contests = data["contests"]
+                self.validation = data["validation"]
+                self.stats = data["stats"]
+                self.cooccurrence = data["cooccurrence"]
+                self.clusters = data["clusters"]
+                self.sum_theoretical = data["sum_theoretical"]
+                self.cache_updated_at = payload.get("updated_at")
+            self.cache_status = "hit"
+            return True
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logging.warning("CACHE MISS: cache analytics inválido em %s: %s", self.cache_path, exc)
+            self.cache_status = "corrupt"
+            return False
+
+    def save_persistent_cache(self) -> bool:
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temp_path = self.cache_path.with_suffix(".tmp")
+            temp_path.write_text(
+                json.dumps(self._cache_payload(), ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            temp_path.replace(self.cache_path)
+            self.cache_status = "hit"
+            return True
+        except (OSError, TypeError, ValueError) as exc:
+            logging.error("CACHE REFRESH ERROR: não foi possível persistir cache: %s", exc)
+            self.cache_status = "refresh_error"
+            return False
+
+    def is_fresh(self) -> bool:
+        if not self.cache_updated_at:
+            return False
+        try:
+            updated = datetime.fromisoformat(self.cache_updated_at)
+            age = (datetime.now(timezone.utc) - updated).total_seconds()
+            return 0 <= age <= self.cache_ttl_seconds
+        except ValueError:
+            return False
+
+    def refresh(self) -> None:
+        if not self._refresh_lock.acquire(blocking=False):
+            logging.info("CACHE REFRESH: atualização já está em andamento")
+            return
+        try:
+            logging.info("CACHE REFRESH: iniciando processamento analytics")
+            started = datetime.now(timezone.utc)
+            init_db(self.db_path)
+            with get_connection(self.db_path) as conn:
+                validation = validate_database(conn, apply_virada_classification=True)
+                contests = fetch_all_contests(conn)
+            contests = self._lean_contests(contests)
+            stats: dict[str, Any] = {}
+            cooccurrence: dict[str, Any] = {}
+            clusters: dict[str, Any] = {}
+            sum_theoretical: dict[str, Any] = {}
+            if contests:
+                stats = run_full_statistical_analysis(contests)
+                cooccurrence = compute_cooccurrence_matrix(contests)
+                clusters = compute_exploratory_clusters(contests)
+                sum_dist = exact_sum_distribution()
+                sum_theoretical = {
+                    "sums": list(sum_dist.keys()),
+                    "probabilities_pct": [round(100.0 * p, 5) for p in sum_dist.values()],
+                }
+            with self._state_lock:
+                self.validation = validation
+                self.contests = contests
+                self.stats = stats
+                self.cooccurrence = cooccurrence
+                self.clusters = clusters
+                self.sum_theoretical = sum_theoretical
+                self.cache_updated_at = self._utc_now()
+            self.save_persistent_cache()
+            elapsed_ms = (datetime.now(timezone.utc) - started).total_seconds() * 1000
+            logging.info("CACHE REFRESH: concluído em %.2f ms", elapsed_ms)
+        except Exception as exc:
+            logging.exception("CACHE REFRESH ERROR: falha na atualização: %s", exc)
+            self.cache_status = "refresh_error"
+        finally:
+            self._refresh_lock.release()
 
     def reload(self) -> None:
-        init_db(self.db_path)
-        with get_connection(self.db_path) as conn:
-            self.validation = validate_database(conn, apply_virada_classification=True)
-            self.contests = fetch_all_contests(conn)
-        if self.contests:
-            self.stats = run_full_statistical_analysis(self.contests)
-            self.cooccurrence = compute_cooccurrence_matrix(self.contests)
-            self.clusters = compute_exploratory_clusters(self.contests)
-            sum_dist = exact_sum_distribution()
-            self.sum_theoretical = {
-                "sums": list(sum_dist.keys()),
-                "probabilities_pct": [round(100.0 * p, 5) for p in sum_dist.values()],
-            }
-        else:
-            self.stats = {}
-            self.cooccurrence = {}
-            self.clusters = {}
+        self.refresh()
 
 
 def create_app(db_path: Path = DB_PATH) -> FastAPI:
@@ -92,7 +240,11 @@ def create_app(db_path: Path = DB_PATH) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        state.reload()
+        cached = state.load_persistent_cache()
+        if not cached:
+            await asyncio.to_thread(state.reload)
+        elif not state.is_fresh():
+            asyncio.create_task(asyncio.to_thread(state.refresh))
         yield
 
     app = FastAPI(
@@ -102,6 +254,7 @@ def create_app(db_path: Path = DB_PATH) -> FastAPI:
         lifespan=lifespan,
     )
 
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -129,6 +282,11 @@ def create_app(db_path: Path = DB_PATH) -> FastAPI:
             "total_concursos": len(state.contests),
             "base_valida": state.validation.get("is_valid", False),
             "c_60_6_check": total_combinations() == total_combinations_factorial_ref() == 50_063_860,
+            "cache": {
+                "status": state.cache_status,
+                "updated_at": state.cache_updated_at,
+                "stale": bool(state.contests) and not state.is_fresh(),
+            },
         }
 
     @app.get("/api/overview")

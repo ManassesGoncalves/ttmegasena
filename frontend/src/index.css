@@ -526,6 +526,73 @@ tr:hover td {
   color: var(--text);
 }
 
+.loading-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.12), transparent);
+  animation: shimmer 1.35s infinite;
+}
+
+.skeleton-title {
+  width: 260px;
+  max-width: 80%;
+  height: 28px;
+}
+
+.skeleton-subtitle {
+  width: 420px;
+  max-width: 92%;
+  height: 16px;
+}
+
+.skeleton-card {
+  height: 112px;
+}
+
+.skeleton-panel {
+  height: 310px;
+}
+
+.refresh-indicator,
+.last-updated {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.refresh-indicator {
+  color: #6ee7b7;
+}
+
+.js-plotly-plot,
+.plot-container,
+.svg-container {
+  max-width: 100%;
+}
+
+@keyframes shimmer {
+  100% { transform: translateX(100%); }
+}
+
 /* Forms */
 .form-grid {
   display: grid;
@@ -667,7 +734,11 @@ tr:hover td {
 
 @media (max-width: 600px) {
   .main {
-    padding: 14px 12px 32px;
+    padding:
+      calc(14px + env(safe-area-inset-top))
+      calc(12px + env(safe-area-inset-right))
+      calc(32px + env(safe-area-inset-bottom))
+      calc(12px + env(safe-area-inset-left));
   }
   .brand {
     padding-bottom: 10px;
@@ -690,7 +761,7 @@ tr:hover td {
   }
   .topbar .btn,
   .topbar .upload-btn {
-    min-height: 42px;
+    min-height: 44px;
   }
   .topbar .btn-group {
     display: grid;
@@ -739,10 +810,57 @@ tr:hover td {
   .table-wrap table {
     min-width: 620px;
   }
+  .nav-btn,
+  .seg-btn,
+  .picker-num,
+  .field input,
+  .field select {
+    min-height: 44px;
+  }
+  input,
+  select,
+  button {
+    font-size: 16px;
+  }
+  .banner {
+    padding: 12px;
+  }
   .empty-state {
     min-height: 140px;
     padding: 16px;
     text-align: center;
+  }
+
+  @media (min-width: 481px) and (max-width: 767px) {
+    .kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .topbar .btn,
+    .topbar .upload-btn {
+      min-height: 44px;
+    }
+    .nav-btn {
+      min-height: 44px;
+    }
+  }
+
+  @media (min-width: 768px) and (max-width: 1023px) {
+    .app-shell {
+      grid-template-columns: 220px 1fr;
+    }
+    .sidebar {
+      padding-inline: 10px;
+    }
+    .nav-btn span {
+      font-size: 12.5px;
+    }
+    .kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .grid-2,
+    .grid-3 {
+      grid-template-columns: 1fr;
+    }
   }
 }
 

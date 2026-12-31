@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import Plotly from 'plotly.js-dist-min';
 import type { Config, Data, Layout } from 'plotly.js';
 
 interface Props {
@@ -19,41 +18,64 @@ const DARK_LAYOUT: Partial<Layout> = {
   legend: { orientation: 'h', y: 1.13, x: 0, bgcolor: 'rgba(0,0,0,0)' },
 };
 
+type PlotlyApi = {
+  react: (element: HTMLDivElement, data: Data[], layout: Partial<Layout>, config: Partial<Config>) => void;
+  Plots: { resize: (element: HTMLDivElement) => void };
+};
+
+let plotlyPromise: Promise<PlotlyApi> | null = null;
+
+function loadPlotly(): Promise<PlotlyApi> {
+  if (!plotlyPromise) {
+    plotlyPromise = import('plotly.js-dist-min').then((module) => module.default as unknown as PlotlyApi);
+  }
+  return plotlyPromise;
+}
+
 export function PlotChart({ data, layout, config, height = 340 }: Props) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const responsiveHeight = typeof window !== 'undefined' && window.innerWidth <= 600
+    ? Math.min(height, 280)
+    : height;
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let active = true;
+    let observer: ResizeObserver | null = null;
 
-    const merged: Partial<Layout> = {
-      ...DARK_LAYOUT,
-      ...layout,
-      height,
-      xaxis: { ...DARK_LAYOUT.xaxis, ...(layout?.xaxis ?? {}) },
-      yaxis: { ...DARK_LAYOUT.yaxis, ...(layout?.yaxis ?? {}) },
-      margin: { ...DARK_LAYOUT.margin, ...(layout?.margin ?? {}) },
-      legend: { ...DARK_LAYOUT.legend, ...(layout?.legend ?? {}) },
-    };
+    void loadPlotly().then((plotly) => {
+      if (!active) return;
+      const merged: Partial<Layout> = {
+        ...DARK_LAYOUT,
+        ...layout,
+        height: responsiveHeight,
+        xaxis: { ...DARK_LAYOUT.xaxis, ...(layout?.xaxis ?? {}) },
+        yaxis: { ...DARK_LAYOUT.yaxis, ...(layout?.yaxis ?? {}) },
+        margin: { ...DARK_LAYOUT.margin, ...(layout?.margin ?? {}) },
+        legend: { ...DARK_LAYOUT.legend, ...(layout?.legend ?? {}) },
+      };
 
-    const mergedConfig: Partial<Config> = {
-      responsive: true,
-      displaylogo: false,
-      modeBarButtonsToRemove: ['lasso2d', 'select2d'],
-      ...config,
-    };
+      const mergedConfig: Partial<Config> = {
+        responsive: true,
+        displaylogo: false,
+        modeBarButtonsToRemove: ['lasso2d', 'select2d'],
+        ...config,
+      };
 
-    Plotly.react(el, data, merged, mergedConfig);
+      plotly.react(el, data, merged, mergedConfig);
 
-    const observer = new ResizeObserver(() => {
-      Plotly.Plots.resize(el);
+      observer = new ResizeObserver(() => {
+        plotly.Plots.resize(el);
+      });
+      observer.observe(el);
     });
-    observer.observe(el);
 
     return () => {
-      observer.disconnect();
+      active = false;
+      observer?.disconnect();
     };
-  }, [data, layout, config, height]);
+  }, [data, layout, config, responsiveHeight]);
 
-  return <div ref={ref} style={{ width: '100%', minHeight: height }} />;
+  return <div ref={ref} style={{ width: '100%', minHeight: responsiveHeight }} />;
 }
